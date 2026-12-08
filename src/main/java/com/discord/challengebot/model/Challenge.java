@@ -35,6 +35,9 @@ public class Challenge implements Serializable {
 	private String description;
 	private String unit;
 	private List<String> participants; // List of participant user IDs (serialization compatible)
+	// Исключённые участники: их вклад остаётся в сумме и топе, но участие не активно.
+	// Источник истины — challenge_progress.removed_at, поле заполняется при чтении из БД.
+	private transient Set<String> removedParticipants = null;
 
 	/**
 	 * Конструктор по умолчанию. Инициализирует пустые коллекции прогресса и участников.
@@ -287,6 +290,15 @@ public class Challenge implements Serializable {
 	public void setParticipants(List<String> participants) {
 		this.participants = participants;
 		this.participantsSet = null; // иначе hasParticipant отвечает по старому списку
+	}
+
+	public Set<String> getRemovedParticipants() {
+		if (removedParticipants == null) removedParticipants = new LinkedHashSet<>();
+		return removedParticipants;
+	}
+
+	public void setRemovedParticipants(Set<String> removedParticipants) {
+		this.removedParticipants = removedParticipants != null ? new LinkedHashSet<>(removedParticipants) : null;
 	}
 
 	private transient Set<String> participantsSet = null;

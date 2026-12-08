@@ -261,7 +261,7 @@ class ChallengeServiceExtendedTest {
 	// ---- removeParticipant ----
 
 	@Test
-	void removeParticipant_removesUserAndRecalculatesTotal() {
+	void removeParticipant_keepsContributionInTotalAndMarksRemoved() {
 		Challenge challenge = new Challenge();
 		challenge.setId("pushups");
 		challenge.setName("Pushups");
@@ -271,14 +271,16 @@ class ChallengeServiceExtendedTest {
 		challenge.getParticipantProgress().put("user2", 200L);
 		challenge.setCurrentValue(500L);
 
-		// После удаления user1, progressRepository возвращает только user2
-		when(progressRepository.findByChallengeId("pushups")).thenReturn(Map.of("user2", 200L));
+		// Исключение помечает строку, а не удаляет: вклад user1 остаётся в сумме
+		when(progressRepository.findByChallengeId("pushups")).thenReturn(Map.of("user1", 300L, "user2", 200L));
 
 		Challenge result = challengeService.removeParticipant(challenge, "user1");
 
 		assertNotNull(result);
 		assertFalse(result.hasParticipant("user1"));
-		assertEquals(200L, result.getCurrentValue(), "Total must be recalculated without user1");
+		assertTrue(result.getRemovedParticipants().contains("user1"));
+		assertEquals(500L, result.getCurrentValue(), "Total must keep the removed contribution");
+		verify(progressRepository).markRemoved("pushups", "user1");
 		verify(challengeRepository).removeParticipant("pushups", "user1");
 		verify(challengeRepository).refreshCurrentValue("pushups");
 	}

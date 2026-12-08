@@ -65,6 +65,9 @@ public class ParticipationChartCommand extends BaseCommand {
                         name = p.getUsername();
                     }
                 } catch (Exception ignored) {}
+                if (challenge.getRemovedParticipants().contains(uid)) {
+                    name += " (исключён)";
+                }
                 named.put(name, amount);
             });
             byte[] imageBytes = visualizationService.generateParticipationPieChart(challengeName, named).get();

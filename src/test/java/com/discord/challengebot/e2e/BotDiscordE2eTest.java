@@ -186,8 +186,11 @@ class BotDiscordE2eTest {
         assertEquals(55L, current("бег"));
         assertReply(send(ADMIN, "+продолжить бег"), "возобновлено");
         assertReply(send(ALICE, "+бег 3"), "58/350");
-        assertReply(send(ADMIN, "+удалить_участника бег <@" + ALICE + ">"), "удален");
-        assertEquals(0L, current("бег"));
+        var removal = send(ADMIN, "+удалить_участника бег <@" + ALICE + ">");
+        assertReply(removal, "удален");
+        assertReply(removal, "вы удалены из испытания");
+        // Вклад удалённого участника остаётся в сумме, но испытание без активных участников останавливается.
+        assertEquals(58L, current("бег"));
         assertFalse(db.queryForObject("SELECT active FROM challenges WHERE id='бег'", Boolean.class));
         assertReply(send(ADMIN, "+удалить бег"), "удалено");
         assertEquals(0, db.queryForObject("SELECT count(*) FROM progress_history", Integer.class));
@@ -343,7 +346,9 @@ class BotDiscordE2eTest {
         db.update("UPDATE challenge_progress SET second_inactivity_warning_at=? WHERE challenge_id='скакалка'",
                 Timestamp.from(now.minusSeconds(8 * 86400L)));
         assertReply(discord.scheduled(scheduler::checkInactivity), "вы исключены");
-        assertTrue(app.getBean(ChallengeProgressRepository.class).findByChallengeId("скакалка").isEmpty());
+        var progressRepository = app.getBean(ChallengeProgressRepository.class);
+        assertTrue(progressRepository.findInactivityStates("скакалка").isEmpty());
+        assertEquals(java.util.Set.of(ALICE), progressRepository.findRemovedUserIds("скакалка"));
         assertFalse(db.queryForObject("SELECT active FROM challenges WHERE id='скакалка'", Boolean.class));
     }
 

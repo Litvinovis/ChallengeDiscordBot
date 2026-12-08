@@ -96,7 +96,7 @@ class ChallengeLifecyclePostgresTest {
     @Test
     void twoWarningsSurviveRestartThenExclusionStopsLastParticipantsChallenge() {
         Challenge challenge = enroll("pushups");
-        new ProgressHistoryRepository(jdbc).insert("pushups", "123", "Участник", 10);
+        service.addProgress(challenge, "123", "Участник", 10);
         Instant start = Instant.parse("2026-10-01T06:00:00Z");
         lastProgress("pushups", start);
         inactivity.checkChallenge("pushups", start.plus(Duration.ofDays(14)));
@@ -107,7 +107,10 @@ class ChallengeLifecyclePostgresTest {
         inactivity.checkChallenge("pushups", start.plus(Duration.ofDays(21)));
         assertNotNull(progress.findInactivityStates("pushups").getFirst().secondWarningAt());
         inactivity.checkChallenge("pushups", start.plus(Duration.ofDays(28)));
-        assertTrue(progress.findByChallengeId("pushups").isEmpty());
+        // Исключение сохраняет вклад в сумме испытания, но убирает участника из проверки неактивности.
+        assertEquals(10L, progress.getAmount("pushups", "123"));
+        assertEquals(10L, challenges.findById("pushups").orElseThrow().getCurrentValue());
+        assertTrue(progress.findInactivityStates("pushups").isEmpty());
         assertFalse(challenges.findById("pushups").orElseThrow().isActive());
         assertTrue(challenges.findById("pushups").orElseThrow().getParticipants().isEmpty());
         assertTrue(participants.findById("123").orElseThrow().getRegisteredChallenges().isEmpty());
@@ -216,7 +219,10 @@ class ChallengeLifecyclePostgresTest {
         service.addParticipantWithUsername(challenge, "456", "Второй");
         service.removeParticipant(challenge, "123");
         assertTrue(challenges.findById("a").orElseThrow().isActive());
-        assertEquals(java.util.Set.of("456"), progress.findByChallengeId("a").keySet());
+        assertEquals(java.util.Set.of("123", "456"), progress.findByChallengeId("a").keySet());
+        assertEquals(java.util.Set.of("123"), progress.findRemovedUserIds("a"));
+        assertEquals(java.util.List.of("456"), progress.findInactivityStates("a").stream()
+                .map(ChallengeProgressRepository.InactivityState::userId).toList());
         assertEquals(java.util.List.of("b"), participants.findById("123").orElseThrow().getRegisteredChallenges());
     }
 
@@ -227,20 +233,57 @@ class ChallengeLifecyclePostgresTest {
         Challenge stale = staleChallenge("a");
         stale.setActive(true);
         assertThrows(IllegalStateException.class, () -> service.addProgress(stale, "123", "Участник", 1));
-        assertTrue(progress.findByChallengeId("a").isEmpty());
+        assertTrue(progress.findInactivityStates("a").isEmpty());
         assertFalse(challenges.findById("a").orElseThrow().isActive());
     }
 
     @Test
-    void explicitRejoinUsesDatabaseEvenIfCommandWasReadBeforeExclusion() {
+    void explicitRejoinRestoresProgressAndStartsFreshInactivityPeriod() {
         Challenge challenge = enroll("a");
         service.addProgress(challenge, "123", "Участник", 10);
         Challenge stale = service.getChallenge("a");
         service.removeParticipant(challenge, "123");
         service.addParticipantWithUsername(stale, "123", "Участник");
-        assertEquals(0L, progress.findByChallengeId("a").get("123"));
-        assertNull(progress.findInactivityStates("a").getFirst().firstWarningAt());
+        assertEquals(10L, progress.findByChallengeId("a").get("123"));
+        assertTrue(progress.findRemovedUserIds("a").isEmpty());
+        var state = progress.findInactivityStates("a").getFirst();
+        assertNull(state.firstWarningAt());
+        assertTrue(state.inactiveSince().isAfter(Instant.now().minusSeconds(60)));
         assertTrue(participants.findById("123").orElseThrow().getRegisteredChallenges().contains("a"));
+    }
+
+    @Test
+    void renewalDropsRemovedParticipantsButKeepsActiveOnes() {
+        Challenge challenge = enroll("a");
+        service.addParticipantWithUsername(challenge, "456", "Второй");
+        service.addProgress(challenge, "123", "Участник", 10);
+        service.addProgress(challenge, "456", "Второй", 5);
+        service.removeParticipant(challenge, "123");
+        assertEquals(15L, challenges.findById("a").orElseThrow().getCurrentValue());
+        LocalDateTime end = LocalDateTime.of(2030, 6, 20, 12, 0);
+        jdbc.update("UPDATE challenges SET start_date = ?, end_date = ? WHERE id = 'a'", end.minusDays(14), end);
+        assertTrue(renewal.renewIfDue("a", end).isPresent());
+        assertEquals(java.util.Map.of("456", 0L), service.getChallenge("a").getParticipantProgress());
+        assertEquals(0L, challenges.findById("a").orElseThrow().getCurrentValue());
+        assertEquals(15L, jdbc.queryForObject("SELECT current_value FROM challenge_archive", Long.class));
+    }
+
+    @Test
+    void removedParticipantKeepsTopPlaceButStopsReceivingWarnings() {
+        Challenge challenge = enroll("a");
+        service.addParticipantWithUsername(challenge, "456", "Второй");
+        service.addProgress(challenge, "123", "Участник", 30);
+        service.addProgress(challenge, "456", "Второй", 5);
+        service.removeParticipant(challenge, "123");
+        Challenge loaded = service.getChallenge("a");
+        assertEquals("123", service.getTopParticipants(loaded, 10).getFirst().getKey());
+        assertTrue(loaded.getRemovedParticipants().contains("123"));
+        Instant now = Instant.now();
+        jdbc.update("UPDATE challenge_progress SET last_progress_at = ? WHERE challenge_id = 'a'",
+                Timestamp.from(now.minus(Duration.ofDays(40))));
+        inactivity.checkChallenge("a", now);
+        verify(discord, never()).sendInactivityNotification(eq("123"), anyString());
+        verify(discord).sendInactivityNotification(eq("456"), anyString());
     }
 
     @Test

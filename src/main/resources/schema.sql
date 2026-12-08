@@ -50,6 +50,8 @@ ALTER TABLE challenge_progress ADD COLUMN IF NOT EXISTS joined_at TIMESTAMP WITH
 ALTER TABLE challenge_progress ADD COLUMN IF NOT EXISTS last_progress_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE challenge_progress ADD COLUMN IF NOT EXISTS first_inactivity_warning_at TIMESTAMP WITH TIME ZONE;
 ALTER TABLE challenge_progress ADD COLUMN IF NOT EXISTS second_inactivity_warning_at TIMESTAMP WITH TIME ZONE;
+-- Исключённый участник перестаёт быть участником, но его вклад остаётся в сумме испытания.
+ALTER TABLE challenge_progress ADD COLUMN IF NOT EXISTS removed_at TIMESTAMP WITH TIME ZONE;
 UPDATE challenge_progress cp SET joined_at = NOW(), last_progress_at = (
     SELECT MAX(recorded_at) FROM progress_history ph
     WHERE ph.challenge_id = cp.challenge_id AND ph.user_id = cp.user_id AND ph.amount > 0 AND ph.kind = 'WORKOUT'

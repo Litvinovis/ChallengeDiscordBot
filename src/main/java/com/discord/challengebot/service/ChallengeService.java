@@ -77,6 +77,7 @@ public class ChallengeService implements IChallengeService {
 		// +участие, +статистика) читают именно его — без этого они всегда видели нули
 		if (challenge != null) {
 			challenge.setParticipantProgress(loadProgress(challenge));
+			challenge.setRemovedParticipants(progressRepository.findRemovedUserIds(challenge.getId()));
 		}
 		return challenge;
 	}
@@ -163,6 +164,7 @@ public class ChallengeService implements IChallengeService {
 
 		// Синхронизируем переданный объект для текущей сессии
 		challenge.addParticipant(userId);
+		challenge.getRemovedParticipants().remove(userId);
 		challenge.setCurrentValue(totalProgress);
 		challenge.getParticipantProgress().put(userId, newUserProgress);
 
@@ -233,9 +235,11 @@ public class ChallengeService implements IChallengeService {
 		try {
 			var challenges = challengeRepository.findAll();
 			var progressByChallenge = progressRepository.findAllGroupedByChallenge();
+			var removedByChallenge = progressRepository.findAllRemovedGroupedByChallenge();
 			for (var challenge : challenges) {
 				challenge.setParticipantProgress(
 								progressByChallenge.getOrDefault(challenge.getId(), new HashMap<>()));
+				challenge.setRemovedParticipants(removedByChallenge.get(challenge.getId()));
 			}
 			return challenges;
 		} catch (Exception e) {
@@ -271,7 +275,8 @@ public class ChallengeService implements IChallengeService {
 							? (double) challenge.getCurrentValue() / challenge.getTargetValue() * 100 : 0;
 			long daysRemaining = challenge.getEndDate() != null
 							? ChronoUnit.DAYS.between(LocalDate.now(TimeZones.MOSCOW), challenge.getEndDate().toLocalDate()) : 0;
-			int participantCount = Math.max(challenge.getParticipantProgress().size(), 1);
+			// Исключённые участники не уменьшают норму на человека: считаем только действующих.
+			int participantCount = Math.max(challenge.getParticipants().size(), 1);
 			double dailyTarget = daysRemaining > 0
 							? (double) remaining / participantCount / daysRemaining : 0;
 			return new ChallengeStats(challenge.getName(), challenge.getTargetValue(),
@@ -375,6 +380,7 @@ public class ChallengeService implements IChallengeService {
 		challengeRepository.addParticipant(challenge.getId(), userId);
 		challengeRepository.refreshCurrentValue(challenge.getId());
 		challenge.addParticipant(userId);
+		challenge.getRemovedParticipants().remove(userId);
 		// Синхронизируем в-памяти для текущей сессии
 		challenge.getParticipantProgress().put(userId, progress);
 		var allProgress = loadProgress(challenge);
@@ -390,13 +396,14 @@ public class ChallengeService implements IChallengeService {
 	public Challenge removeParticipant(Challenge challenge, String userId) {
 		if (challenge == null || userId == null || userId.isBlank()) return challenge;
 		challengeRepository.lockById(challenge.getId());
-		progressRepository.delete(challenge.getId(), userId);
+		// Вклад исключённого участника остаётся в сумме испытания и топе — строка помечается, а не удаляется.
+		progressRepository.markRemoved(challenge.getId(), userId);
 		challengeRepository.removeParticipant(challenge.getId(), userId);
 		participantService.removeChallengeRegistration(userId, challenge.getName());
 		challengeRepository.refreshCurrentValue(challenge.getId());
 		if (challengeRepository.stopIfEmpty(challenge.getId())) challenge.setActive(false);
 		challenge.removeParticipant(userId);
-		challenge.getParticipantProgress().remove(userId);
+		challenge.getRemovedParticipants().add(userId);
 		long totalProgress = loadProgress(challenge).values().stream().mapToLong(Long::longValue).sum();
 		challenge.setCurrentValue(totalProgress);
 		return challenge;
@@ -416,6 +423,7 @@ public class ChallengeService implements IChallengeService {
 		challenge.addParticipant(userId);
 		// Объект команды мог быть прочитан до параллельного исключения: источником истины остаётся БД.
 		progressRepository.ensureParticipant(challenge.getId(), userId);
+		challenge.getRemovedParticipants().remove(userId);
 		challenge.getParticipantProgress().put(userId, loadProgress(challenge).getOrDefault(userId, 0L));
 		return challenge;
 	}

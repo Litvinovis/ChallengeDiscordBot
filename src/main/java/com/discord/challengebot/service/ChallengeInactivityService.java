@@ -11,6 +11,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -52,13 +53,18 @@ public class ChallengeInactivityService {
             if (message == null) continue;
 
             // Discord может отвечать секунды. Блокировка строки уже снята и команды прогресса работают.
-            if (discord.sendInactivityNotification(state.userId(), message) && stage != Stage.REMOVE) {
-                transactions.executeWithoutResult(tx -> {
-                    if (eligibleChallenge(id, now) != null && stillCurrent(id, state)) {
-                        progress.markInactivityWarning(id, state.userId(), stage == Stage.SECOND, now);
-                    }
-                });
-            }
+            if (!discord.sendInactivityNotification(state.userId(), message)) continue;
+            transactions.executeWithoutResult(tx -> {
+                Challenge challenge = eligibleChallenge(id, now);
+                if (challenge == null || !stillCurrent(id, state)) return;
+                if (stage == Stage.REMOVE) {
+                    // Исключаем только после доставленного уведомления: при ошибке отправки
+                    // участник не удалён молча, проверка повторится на следующий день.
+                    challengeService.removeParticipant(challenge, state.userId());
+                } else {
+                    progress.markInactivityWarning(id, state.userId(), stage == Stage.SECOND, now);
+                }
+            });
         }
     }
 
@@ -76,14 +82,23 @@ public class ChallengeInactivityService {
         return progress.findInactivityState(id, state.userId()).contains(state);
     }
 
+    // Сроки сравниваем по календарным дням Москвы: проверка всегда идёт в 06:45 МСК,
+    // и сравнение точных Instant сдвигало стадию на сутки из-за миллисекунд между запусками.
     private static Stage dueStage(InactivityState state, Instant now) {
+        LocalDate today = LocalDate.ofInstant(now, TimeZones.MOSCOW);
         if (state.firstWarningAt() == null) {
-            return now.isBefore(state.inactiveSince().plus(FIRST_WARNING_DELAY)) ? null : Stage.FIRST;
+            LocalDate due = LocalDate.ofInstant(state.inactiveSince(), TimeZones.MOSCOW)
+                    .plusDays(FIRST_WARNING_DELAY.toDays());
+            return today.isBefore(due) ? null : Stage.FIRST;
         }
         if (state.secondWarningAt() == null) {
-            return now.isBefore(state.firstWarningAt().plus(NEXT_STEP_DELAY)) ? null : Stage.SECOND;
+            LocalDate due = LocalDate.ofInstant(state.firstWarningAt(), TimeZones.MOSCOW)
+                    .plusDays(NEXT_STEP_DELAY.toDays());
+            return today.isBefore(due) ? null : Stage.SECOND;
         }
-        return now.isBefore(state.secondWarningAt().plus(NEXT_STEP_DELAY)) ? null : Stage.REMOVE;
+        LocalDate due = LocalDate.ofInstant(state.secondWarningAt(), TimeZones.MOSCOW)
+                .plusDays(NEXT_STEP_DELAY.toDays());
+        return today.isBefore(due) ? null : Stage.REMOVE;
     }
 
     private String prepareMessage(String id, Instant now, InactivityState state, Stage stage) {
@@ -100,10 +115,10 @@ public class ChallengeInactivityService {
                     + "»: после первого предупреждения прогресса нет. Внесите прогресс в течение недели,"
                     + " иначе вы будете исключены из испытания.";
             case REMOVE -> {
-                challengeService.removeParticipant(challenge, state.userId());
+                boolean lastMember = progress.findInactivityStates(id).size() == 1;
                 yield "⛔ " + mention + ", вы исключены из испытания «" + name
                         + "»: после двух напоминаний прогресс не был внесён."
-                        + (challenge.isActive() ? "" : " Участников не осталось, испытание остановлено.");
+                        + (lastMember ? " Участников не осталось, испытание остановлено." : "");
             }
         };
     }
