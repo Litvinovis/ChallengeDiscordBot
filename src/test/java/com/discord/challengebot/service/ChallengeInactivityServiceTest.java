@@ -45,7 +45,7 @@ class ChallengeInactivityServiceTest {
 
     @Test
     void beforeFourteenDaysDoesNothing() {
-        state(now.minus(Duration.ofDays(14)).plusSeconds(1), null, null);
+        state(now.minus(Duration.ofDays(13)), null, null);
         service.checkChallenge("pushups", now);
         verifyNoInteractions(discord, challengeService);
     }
@@ -71,9 +71,18 @@ class ChallengeInactivityServiceTest {
 
     @Test
     void doesNotRepeatFirstWarningBeforeSevenDays() {
-        state(now.minus(Duration.ofDays(20)), now.minus(Duration.ofDays(7)).plusSeconds(1), null);
+        state(now.minus(Duration.ofDays(20)), now.minus(Duration.ofDays(6)), null);
         service.checkChallenge("pushups", now);
         verifyNoInteractions(discord, challengeService);
+    }
+
+    @Test
+    void secondWarningDueEvenIfCheckStartsMillisecondsBeforeExactWeek() {
+        // Гонка границы: предупреждение записано на несколько миллисекунд позже старта проверки.
+        state(now.minus(Duration.ofDays(21)), now.minus(Duration.ofDays(7)).plusMillis(5), null);
+        service.checkChallenge("pushups", now);
+        verify(discord).sendInactivityNotification(eq("123"), contains("последнее напоминание"));
+        verify(progress).markInactivityWarning("pushups", "123", true, now);
     }
 
     @Test
@@ -96,7 +105,7 @@ class ChallengeInactivityServiceTest {
 
     @Test
     void beforeTwentyEightDaysDoesNotExclude() {
-        state(now.minus(Duration.ofDays(28)), now.minus(Duration.ofDays(14)), now.minus(Duration.ofDays(7)).plusSeconds(1));
+        state(now.minus(Duration.ofDays(28)), now.minus(Duration.ofDays(14)), now.minus(Duration.ofDays(6)));
         service.checkChallenge("pushups", now);
         verifyNoInteractions(discord, challengeService);
     }
@@ -105,8 +114,18 @@ class ChallengeInactivityServiceTest {
     void twentyEightDaysExcludesFromThisChallenge() {
         state(now.minus(Duration.ofDays(28)), now.minus(Duration.ofDays(14)), now.minus(Duration.ofDays(7)));
         service.checkChallenge("pushups", now);
-        verify(challengeService).removeParticipant(challenge, "123");
+        var order = inOrder(discord, challengeService);
+        order.verify(discord).sendInactivityNotification(eq("123"), contains("вы исключены"));
+        order.verify(challengeService).removeParticipant(challenge, "123");
+    }
+
+    @Test
+    void failedRemoveDeliveryKeepsParticipantForNextCheck() {
+        state(now.minus(Duration.ofDays(28)), now.minus(Duration.ofDays(14)), now.minus(Duration.ofDays(7)));
+        when(discord.sendInactivityNotification(anyString(), anyString())).thenReturn(false);
+        service.checkChallenge("pushups", now);
         verify(discord).sendInactivityNotification(eq("123"), contains("вы исключены"));
+        verifyNoInteractions(challengeService);
     }
 
     @Test

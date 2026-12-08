@@ -69,7 +69,7 @@ public class ChallengeRepository {
 
 	public boolean stopIfEmpty(String id) {
 		return jdbc.update("UPDATE challenges SET active = false WHERE id = ? AND active = true " +
-				"AND NOT EXISTS (SELECT 1 FROM challenge_progress WHERE challenge_id = ?)", id, id) > 0;
+				"AND NOT EXISTS (SELECT 1 FROM challenge_progress WHERE challenge_id = ? AND removed_at IS NULL)", id, id) > 0;
 	}
 
     public boolean hasClosedProgressPeriod(String id, LocalDateTime expectedStart, LocalDateTime now) {

@@ -98,6 +98,7 @@ public class StatisticsService implements IStatisticsService {
 					int streak = getParticipantStreak(entry.getKey());
 					String streakSuffix = streak > 1 ? " 🔥 " + streak + " дн." : "";
 					sb.append((i + 1)).append(". ").append(resolveUsername(entry.getKey()))
+							.append(removedMark(challenge, entry.getKey()))
 							.append(" - ").append(entry.getValue()).append(" ").append(challenge.getUnit())
 							.append(streakSuffix).append("\n");
 				}
@@ -131,6 +132,7 @@ public class StatisticsService implements IStatisticsService {
 				for (int i = 0; i < leaderboard.size(); i++) {
 					Map.Entry<String, Long> entry = leaderboard.get(i);
 					sb.append((i + 1)).append(". ").append(resolveUsername(entry.getKey()))
+							.append(removedMark(challenge, entry.getKey()))
 							.append(" - ").append(entry.getValue()).append(" ").append(challenge.getUnit()).append("\n");
 				}
 			}
@@ -193,6 +195,7 @@ public class StatisticsService implements IStatisticsService {
 					var entry = topParticipants.get(i);
 					String medal = i < medals.length ? medals[i] : (i + 1) + ".";
 					sb.append(medal).append(" ").append(resolveUsername(entry.getKey()))
+							.append(removedMark(challenge, entry.getKey()))
 							.append(" — ").append(entry.getValue()).append(" ").append(unit).append("\n");
 				}
 			}
@@ -266,6 +269,7 @@ public class StatisticsService implements IStatisticsService {
 			String leaderId = null;
 			int maxStreak = 1;
 			for (String userId : challenge.getParticipantProgress().keySet()) {
+				if (challenge.getRemovedParticipants().contains(userId)) continue;
 				int streak = getParticipantStreak(userId);
 				if (streak > maxStreak) {
 					maxStreak = streak;
@@ -313,6 +317,11 @@ public class StatisticsService implements IStatisticsService {
 		} catch (Exception e) {
 			logger.debug("Ошибка при добавлении лучшего дня: {}", e.getMessage());
 		}
+	}
+
+	// Исключённый участник остаётся в топе со своим вкладом, но должен быть помечен.
+	private static String removedMark(Challenge challenge, String userId) {
+		return challenge.getRemovedParticipants().contains(userId) ? " (исключён)" : "";
 	}
 
 	private String resolveUsername(String userId) {

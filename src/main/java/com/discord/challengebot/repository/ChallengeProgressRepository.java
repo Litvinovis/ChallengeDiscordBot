@@ -23,10 +23,16 @@ public class ChallengeProgressRepository {
 		this.jdbc = jdbc;
 	}
 
-	/** Повторная регистрация не обнуляет результат и не продлевает срок неактивности. */
+	/**
+	 * Повторная регистрация активного участника не обнуляет результат и не продлевает срок неактивности.
+	 * Исключённый участник возвращается с прежним результатом и новым сроком.
+	 */
 	public void ensureParticipant(String challengeId, String userId) {
 		jdbc.update("INSERT INTO challenge_progress (challenge_id, user_id, progress) VALUES (?, ?, 0) " +
-				"ON CONFLICT (challenge_id, user_id) DO NOTHING", challengeId, userId);
+				"ON CONFLICT (challenge_id, user_id) DO UPDATE SET " +
+				"removed_at = NULL, joined_at = NOW(), last_progress_at = NULL, " +
+				"first_inactivity_warning_at = NULL, second_inactivity_warning_at = NULL " +
+				"WHERE challenge_progress.removed_at IS NOT NULL", challengeId, userId);
 	}
 
     public long getAmount(String challengeId, String userId) {
@@ -39,9 +45,12 @@ public class ChallengeProgressRepository {
 		jdbc.update(
 						"INSERT INTO challenge_progress (challenge_id, user_id, progress, last_progress_at) VALUES (?, ?, ?, CASE WHEN ? > 0 THEN NOW() END) " +
                         "ON CONFLICT (challenge_id, user_id) DO UPDATE SET " +
-                        "last_progress_at = CASE WHEN EXCLUDED.progress > challenge_progress.progress THEN NOW() ELSE challenge_progress.last_progress_at END, " +
-                        "first_inactivity_warning_at = CASE WHEN EXCLUDED.progress > challenge_progress.progress THEN NULL ELSE challenge_progress.first_inactivity_warning_at END, " +
-                        "second_inactivity_warning_at = CASE WHEN EXCLUDED.progress > challenge_progress.progress THEN NULL ELSE challenge_progress.second_inactivity_warning_at END, " +
+                        "last_progress_at = CASE WHEN challenge_progress.removed_at IS NOT NULL THEN NULL " +
+                        "WHEN EXCLUDED.progress > challenge_progress.progress THEN NOW() ELSE challenge_progress.last_progress_at END, " +
+                        "first_inactivity_warning_at = CASE WHEN challenge_progress.removed_at IS NOT NULL OR EXCLUDED.progress > challenge_progress.progress THEN NULL ELSE challenge_progress.first_inactivity_warning_at END, " +
+                        "second_inactivity_warning_at = CASE WHEN challenge_progress.removed_at IS NOT NULL OR EXCLUDED.progress > challenge_progress.progress THEN NULL ELSE challenge_progress.second_inactivity_warning_at END, " +
+                        "joined_at = CASE WHEN challenge_progress.removed_at IS NOT NULL THEN NOW() ELSE challenge_progress.joined_at END, " +
+                        "removed_at = NULL, " +
                         "progress = EXCLUDED.progress",
 						challengeId, userId, progress, progress);
 	}
@@ -53,7 +62,9 @@ public class ChallengeProgressRepository {
                         "ON CONFLICT (challenge_id, user_id) DO UPDATE SET progress = challenge_progress.progress + EXCLUDED.progress, " +
                         "last_progress_at = CASE WHEN EXCLUDED.progress > 0 THEN NOW() ELSE challenge_progress.last_progress_at END, " +
                         "first_inactivity_warning_at = CASE WHEN EXCLUDED.progress > 0 THEN NULL ELSE challenge_progress.first_inactivity_warning_at END, " +
-                        "second_inactivity_warning_at = CASE WHEN EXCLUDED.progress > 0 THEN NULL ELSE challenge_progress.second_inactivity_warning_at END",
+                        "second_inactivity_warning_at = CASE WHEN EXCLUDED.progress > 0 THEN NULL ELSE challenge_progress.second_inactivity_warning_at END, " +
+                        // Положительный прогресс возвращает исключённого участника в испытание.
+                        "removed_at = CASE WHEN EXCLUDED.progress > 0 THEN NULL ELSE challenge_progress.removed_at END",
 						challengeId, userId, amount, amount);
 	}
 
@@ -94,10 +105,11 @@ public class ChallengeProgressRepository {
 		return result;
 	}
 
+	/** Испытания, где пользователь состоит участником: исключённые не показываем в «+мои». */
 	public Map<String, Long> findByUserId(String userId) {
 		Map<String, Long> result = new HashMap<>();
 		jdbc.query(
-						"SELECT challenge_id, progress FROM challenge_progress WHERE user_id = ?",
+						"SELECT challenge_id, progress FROM challenge_progress WHERE user_id = ? AND removed_at IS NULL",
 						(RowCallbackHandler) rs -> result.put(rs.getString("challenge_id"), rs.getLong("progress")),
 						userId);
 		return result;
@@ -108,7 +120,7 @@ public class ChallengeProgressRepository {
     private static final String INACTIVITY_QUERY = """
             SELECT user_id, COALESCE(last_progress_at, joined_at) AS inactive_since,
                    first_inactivity_warning_at, second_inactivity_warning_at
-            FROM challenge_progress WHERE challenge_id = ?
+            FROM challenge_progress WHERE challenge_id = ? AND removed_at IS NULL
             """;
 
     public List<InactivityState> findInactivityStates(String challengeId) {
@@ -135,11 +147,31 @@ public class ChallengeProgressRepository {
         return value == null ? null : value.toInstant();
     }
 
-	public void delete(String challengeId, String userId) {
-		jdbc.update("DELETE FROM challenge_progress WHERE challenge_id = ? AND user_id = ?", challengeId, userId);
+	/** Исключение помечает строку, а не удаляет: вклад участника остаётся в сумме испытания. */
+	public void markRemoved(String challengeId, String userId) {
+		jdbc.update("UPDATE challenge_progress SET removed_at = NOW() WHERE challenge_id = ? AND user_id = ?",
+						challengeId, userId);
+	}
+
+	public java.util.Set<String> findRemovedUserIds(String challengeId) {
+		return new java.util.LinkedHashSet<>(jdbc.queryForList(
+						"SELECT user_id FROM challenge_progress WHERE challenge_id = ? AND removed_at IS NOT NULL",
+						String.class, challengeId));
+	}
+
+	public Map<String, java.util.Set<String>> findAllRemovedGroupedByChallenge() {
+		Map<String, java.util.Set<String>> result = new HashMap<>();
+		jdbc.query(
+						"SELECT challenge_id, user_id FROM challenge_progress WHERE removed_at IS NOT NULL",
+						(RowCallbackHandler) rs -> result
+										.computeIfAbsent(rs.getString("challenge_id"), k -> new java.util.LinkedHashSet<>())
+										.add(rs.getString("user_id")));
+		return result;
 	}
 
     public void resetForRenewal(String challengeId, Instant start) {
+        // Вклад исключённых относился к завершённому циклу (он сохранён в архиве); в новый цикл они не переходят.
+        jdbc.update("DELETE FROM challenge_progress WHERE challenge_id = ? AND removed_at IS NOT NULL", challengeId);
         jdbc.update("""
                 UPDATE challenge_progress
                 SET progress = 0, joined_at = ?, last_progress_at = NULL,

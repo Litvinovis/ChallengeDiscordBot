@@ -1,6 +1,7 @@
 package com.discord.challengebot.command;
 
 import com.discord.challengebot.model.Challenge;
+import com.discord.challengebot.service.DiscordService;
 import com.discord.challengebot.service.IChallengeService;
 import net.dv8tion.jda.api.entities.channel.concrete.TextChannel;
 import net.dv8tion.jda.api.events.message.MessageReceivedEvent;
@@ -22,6 +23,8 @@ public class RemoveParticipantCommand extends BaseCommand {
 
 	@Autowired
 	private IChallengeService challengeService;
+	@Autowired
+	private DiscordService discordService;
 
 	/**
 	 * {@inheritDoc}
@@ -63,7 +66,12 @@ public class RemoveParticipantCommand extends BaseCommand {
 			}
 			Challenge updated = challengeService.removeParticipant(challenge, userId);
 			if (updated != null) {
-				channel.sendMessage("Участник <@" + userId + "> удален из испытания \"" + challengeName + "\".").queue();
+				// Участник должен узнать об исключении так же, как при автоматическом исключении за неактивность.
+				boolean notified = discordService.sendInactivityNotification(userId,
+								"⛔ <@" + userId + ">, вы удалены из испытания «" + challenge.getName()
+												+ "» администратором. Вернуться можно командой +регистрация.");
+				channel.sendMessage("Участник <@" + userId + "> удален из испытания \"" + challengeName + "\"."
+								+ (notified ? "" : " Уведомление участнику не доставлено.")).queue();
 			} else {
 				channel.sendMessage("Ошибка при удалении участника.").queue();
 			}
